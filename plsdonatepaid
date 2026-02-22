@@ -1,0 +1,807 @@
+
+-- Fixed: Image loading and scope issues
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local MarketplaceService = game:GetService("MarketplaceService")
+local TweenService = game:GetService("TweenService")
+local mouse = Players.LocalPlayer:GetMouse()
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+math.randomseed(tick())
+
+-- State
+local currentBalance = 14332667
+local targetUsername = ""
+local targetItemName = ""
+local targetItemPrice = 100
+local targetItemImage = ""
+
+-- EXACT Colors
+local BG_COLOR = Color3.fromRGB(25, 26, 31)
+local BUTTON_BLUE = Color3.fromRGB(51, 95, 255)
+local BUTTON_HOVER = Color3.fromRGB(45, 85, 230)
+local TEXT_WHITE = Color3.fromRGB(255, 255, 255)
+local TEXT_GRAY = Color3.fromRGB(180, 180, 180)
+
+-- Native Roblox Asset IDs
+local ROBUX_ICON = "rbxasset://textures/ui/common/robux@3x.png"
+local CHECK_ICON = "rbxasset://textures/ui/Controls/checkboxChecked@3x.png"
+local CLOSE_ICON = "rbxasset://textures/ui/Controls/close@3x.png"
+local CLOSE_HOVER = "rbxasset://textures/ui/Controls/closeHover@3x.png"
+
+-- Settings GUI reference (defined early for scope)
+local settingsGui = nil
+local settings = nil
+local balDisplay = nil
+
+-- BLOCK Robux prompts
+pcall(function()
+    local mt = getrawmetatable(MarketplaceService)
+    if mt then
+        setreadonly(mt, false)
+        local oldIndex = mt.__index
+        mt.__index = function(self, key)
+            if key == "PromptPurchase" or key == "PromptGamePassPurchase" or key == "PromptProductPurchase" or key == "PromptRobuxPurchase" then
+                return function(plr, ...)
+                    if plr == player then
+                        warn("[BLOCKED] Robux purchase prevented: " .. key)
+                        if targetItemName ~= "" then
+                            spawn(function()
+                                createPurchaseGUI(targetItemPrice, targetUsername, {
+                                    name = targetItemName,
+                                    image = targetItemImage
+                                })
+                            end)
+                        end
+                        return Enum.PurchaseDecision.Purchased
+                    end
+                    return oldIndex(self, key)(self, plr, ...)
+                end
+            end
+            return oldIndex(self, key)
+        end
+        setreadonly(mt, true)
+    end
+end)
+
+pcall(function()
+    local coreGui = game:GetService("CoreGui")
+    coreGui.ChildAdded:Connect(function(child)
+        if child.Name == "PurchasePrompt" and not child:FindFirstChild("OurCustomGui") then
+            task.wait(0.05)
+            pcall(function() child:Destroy() end)
+            if targetItemName ~= "" then
+                spawn(function()
+                    createPurchaseGUI(targetItemPrice, targetUsername, {
+                        name = targetItemName,
+                        image = targetItemImage
+                    })
+                end)
+            end
+        end
+    end)
+end)
+
+local function formatNumber(n)
+    local s = tostring(math.floor(n))
+    repeat s, k = s:gsub("^(-?%d+)(%d%d%d)", "%1,%2") until k == 0
+    return s
+end
+
+local function destroyOldPopup()
+    pcall(function()
+        local old = playerGui:FindFirstChild("PurchasePopup")
+        if old then old:Destroy() end
+        local oldConfirm = playerGui:FindFirstChild("ConfirmationPopup")
+        if oldConfirm then oldConfirm:Destroy() end
+    end)
+end
+
+-- CONVERT Decal ID to Image ID - IMPROVED
+local function getImageId(input)
+    if not input or input == "" then return "" end
+    
+    -- If it's already a rbxasset:// URL, return as-is
+    if string.find(input, "rbxasset://") then
+        return input
+    end
+    
+    -- Extract ID numbers only
+    local id = tostring(input):gsub("%D", "")
+    
+    if #id < 5 then return "" end
+    
+    -- Return as rbxassetid:// format (Roblox auto-converts decals)
+    return "rbxassetid://" .. id
+end
+
+-- Check if color is green
+local function isGreen(color)
+    if not color then return false end
+    local r, g, b = color.R, color.G, color.B
+    return g > 0.35 and g > r * 1.1 and g > b * 1.1
+end
+
+local function hasGreenBackground(guiElement)
+    if not guiElement then return false end
+    
+    if guiElement:IsA("GuiButton") or guiElement:IsA("Frame") or guiElement:IsA("TextLabel") or guiElement:IsA("TextButton") then
+        if isGreen(guiElement.BackgroundColor3) then
+            return true
+        end
+    end
+    
+    if guiElement:IsA("ImageButton") or guiElement:IsA("ImageLabel") then
+        if isGreen(guiElement.ImageColor3) then
+            return true
+        end
+        if isGreen(guiElement.BackgroundColor3) then
+            return true
+        end
+    end
+    
+    return false
+end
+
+-- Show settings helper function
+local function showSettings()
+    if settings then
+        settings.Visible = true
+        if balDisplay then
+            balDisplay.Text = formatNumber(currentBalance)
+        end
+    end
+end
+
+-- EXACT Purchase GUI - FIXED image loading
+function createPurchaseGUI(amount, recipient, itemData)
+    if playerGui:FindFirstChild("PurchasePopup") then return end
+    
+    amount = tonumber(amount) or targetItemPrice
+    if amount > currentBalance then amount = currentBalance end
+    
+    local itemName = itemData and itemData.name or targetItemName
+    local itemImageRaw = itemData and itemData.image or targetItemImage
+    
+    -- CONVERT the image ID
+    local itemImage = getImageId(itemImageRaw)
+    
+    if itemName == "" then itemName = "Item" end
+    
+    local newBalance = currentBalance - amount
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "PurchasePopup"
+    gui.ResetOnSpawn = false
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Global
+    gui.DisplayOrder = 999999999
+    gui.Parent = playerGui
+
+    local tag = Instance.new("BoolValue")
+    tag.Name = "OurCustomGui"
+    tag.Parent = gui
+
+    local overlay = Instance.new("Frame")
+    overlay.Name = "Overlay"
+    overlay.Size = UDim2.new(1, 0, 1, 0)
+    overlay.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+    overlay.BackgroundTransparency = 0.5
+    overlay.BorderSizePixel = 0
+    overlay.ZIndex = 1
+    overlay.Parent = gui
+
+    local frame = Instance.new("Frame")
+    frame.Name = "MainFrame"
+    frame.Size = UDim2.new(0, 360, 0, 200)
+    frame.Position = UDim2.new(0.5, -180, 0.5, -100)
+    frame.BackgroundColor3 = BG_COLOR
+    frame.BorderSizePixel = 0
+    frame.ZIndex = 10
+    frame.Parent = gui
+    
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 8)
+    corner.Parent = frame
+
+    local title = Instance.new("TextLabel")
+    title.Name = "Title"
+    title.Size = UDim2.new(0, 150, 0, 40)
+    title.Position = UDim2.new(0, 20, 0, 12)
+    title.BackgroundTransparency = 1
+    title.Text = "Buy item"
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 22
+    title.TextColor3 = TEXT_WHITE
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.ZIndex = 11
+    title.Parent = frame
+
+    local balanceFrame = Instance.new("Frame")
+    balanceFrame.Name = "BalanceFrame"
+    balanceFrame.Size = UDim2.new(0, 90, 0, 24)
+    balanceFrame.Position = UDim2.new(1, -120, 0, 18)
+    balanceFrame.BackgroundTransparency = 1
+    balanceFrame.ZIndex = 11
+    balanceFrame.Parent = frame
+
+    local robuxIcon = Instance.new("ImageLabel")
+    robuxIcon.Name = "RobuxIcon"
+    robuxIcon.Size = UDim2.new(0, 16, 0, 16)
+    robuxIcon.Position = UDim2.new(0, 0, 0.5, -8)
+    robuxIcon.BackgroundTransparency = 1
+    robuxIcon.Image = ROBUX_ICON
+    robuxIcon.ZIndex = 12
+    robuxIcon.Parent = balanceFrame
+
+    local balanceText = Instance.new("TextLabel")
+    balanceText.Name = "BalanceText"
+    balanceText.Size = UDim2.new(0, 70, 1, 0)
+    balanceText.Position = UDim2.new(0, 20, 0, 0)
+    balanceText.BackgroundTransparency = 1
+    balanceText.Text = formatNumber(currentBalance)
+    balanceText.Font = Enum.Font.GothamBold
+    balanceText.TextSize = 16
+    balanceText.TextColor3 = TEXT_WHITE
+    balanceText.TextXAlignment = Enum.TextXAlignment.Left
+    balanceText.ZIndex = 12
+    balanceText.Parent = balanceFrame
+
+    local closeBtn = Instance.new("ImageButton")
+    closeBtn.Name = "CloseBtn"
+    closeBtn.Size = UDim2.new(0, 24, 0, 24)
+    closeBtn.Position = UDim2.new(1, -36, 0, 18)
+    closeBtn.BackgroundTransparency = 1
+    closeBtn.Image = CLOSE_ICON
+    closeBtn.ZIndex = 11
+    closeBtn.Parent = frame
+
+    local itemContainer = Instance.new("Frame")
+    itemContainer.Name = "ItemContainer"
+    itemContainer.Size = UDim2.new(1, -40, 0, 70)
+    itemContainer.Position = UDim2.new(0, 20, 0, 65)
+    itemContainer.BackgroundTransparency = 1
+    itemContainer.ZIndex = 11
+    itemContainer.Parent = frame
+
+    -- Item image background
+    local imgBg = Instance.new("Frame")
+    imgBg.Name = "ImgBg"
+    imgBg.Size = UDim2.new(0, 56, 0, 56)
+    imgBg.Position = UDim2.new(0, 0, 0.5, -28)
+    imgBg.BackgroundColor3 = Color3.fromRGB(40, 42, 48)
+    imgBg.BorderSizePixel = 0
+    imgBg.ZIndex = 12
+    imgBg.Parent = itemContainer
+    
+    local imgCorner = Instance.new("UICorner")
+    imgCorner.CornerRadius = UDim.new(1, 0)
+    imgCorner.Parent = imgBg
+
+    -- Item image - FIXED with proper rbxassetid:// format
+    local itemImg = Instance.new("ImageLabel")
+    itemImg.Name = "ItemImg"
+    itemImg.Size = UDim2.new(0, 48, 0, 48)
+    itemImg.Position = UDim2.new(0.5, -24, 0.5, -24)
+    itemImg.BackgroundTransparency = 1
+    itemImg.Image = itemImage
+    itemImg.ZIndex = 13
+    itemImg.Parent = imgBg
+
+    -- Debug: Print what image we're trying to load
+    warn("Loading image: " .. tostring(itemImage))
+
+    local nameLbl = Instance.new("TextLabel")
+    nameLbl.Name = "NameLbl"
+    nameLbl.Size = UDim2.new(1, -70, 0, 22)
+    nameLbl.Position = UDim2.new(0, 68, 0, 8)
+    nameLbl.BackgroundTransparency = 1
+    nameLbl.Text = itemName
+    nameLbl.Font = Enum.Font.GothamBold
+    nameLbl.TextSize = 18
+    nameLbl.TextColor3 = TEXT_WHITE
+    nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+    nameLbl.ZIndex = 12
+    nameLbl.Parent = itemContainer
+
+    local priceFrame = Instance.new("Frame")
+    priceFrame.Name = "PriceFrame"
+    priceFrame.Size = UDim2.new(0, 100, 0, 20)
+    priceFrame.Position = UDim2.new(0, 68, 0, 32)
+    priceFrame.BackgroundTransparency = 1
+    priceFrame.ZIndex = 12
+    priceFrame.Parent = itemContainer
+
+    local priceIcon = Instance.new("ImageLabel")
+    priceIcon.Name = "PriceIcon"
+    priceIcon.Size = UDim2.new(0, 14, 0, 14)
+    priceIcon.Position = UDim2.new(0, 0, 0.5, -7)
+    priceIcon.BackgroundTransparency = 1
+    priceIcon.Image = ROBUX_ICON
+    priceIcon.ZIndex = 13
+    priceIcon.Parent = priceFrame
+
+    local priceLbl = Instance.new("TextLabel")
+    priceLbl.Name = "PriceLbl"
+    priceLbl.Size = UDim2.new(0, 80, 1, 0)
+    priceLbl.Position = UDim2.new(0, 18, 0, 0)
+    priceLbl.BackgroundTransparency = 1
+    priceLbl.Text = tostring(amount)
+    priceLbl.Font = Enum.Font.GothamBold
+    priceLbl.TextSize = 16
+    priceLbl.TextColor3 = TEXT_WHITE
+    priceLbl.TextXAlignment = Enum.TextXAlignment.Left
+    priceLbl.ZIndex = 13
+    priceLbl.Parent = priceFrame
+
+    local buyBtn = Instance.new("TextButton")
+    buyBtn.Name = "BuyBtn"
+    buyBtn.Size = UDim2.new(1, -40, 0, 44)
+    buyBtn.Position = UDim2.new(0, 20, 1, -58)
+    buyBtn.BackgroundColor3 = BUTTON_BLUE
+    buyBtn.Text = "Buy"
+    buyBtn.Font = Enum.Font.GothamBold
+    buyBtn.TextSize = 18
+    buyBtn.TextColor3 = TEXT_WHITE
+    buyBtn.ZIndex = 11
+    buyBtn.Parent = frame
+    
+    local btnCorner = Instance.new("UICorner")
+    btnCorner.CornerRadius = UDim.new(0, 6)
+    btnCorner.Parent = buyBtn
+
+    buyBtn.MouseEnter:Connect(function()
+        buyBtn.BackgroundColor3 = BUTTON_HOVER
+    end)
+    buyBtn.MouseLeave:Connect(function()
+        buyBtn.BackgroundColor3 = BUTTON_BLUE
+    end)
+
+    closeBtn.MouseEnter:Connect(function()
+        closeBtn.Image = CLOSE_HOVER
+    end)
+    closeBtn.MouseLeave:Connect(function()
+        closeBtn.Image = CLOSE_ICON
+    end)
+
+    frame.BackgroundTransparency = 1
+    frame.Position = UDim2.new(0.5, -180, 0.5, -80)
+    
+    local tweenIn = TweenService:Create(frame, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+        BackgroundTransparency = 0,
+        Position = UDim2.new(0.5, -180, 0.5, -100)
+    })
+    tweenIn:Play()
+
+    closeBtn.MouseButton1Click:Connect(function()
+        local tweenOut = TweenService:Create(frame, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+            Position = UDim2.new(0.5, -180, 0.5, -120),
+            BackgroundTransparency = 1
+        })
+        tweenOut:Play()
+        TweenService:Create(overlay, TweenInfo.new(0.15), {BackgroundTransparency = 1}):Play()
+        tweenOut.Completed:Wait()
+        gui:Destroy()
+    end)
+
+    buyBtn.MouseButton1Click:Connect(function()
+        buyBtn.Text = "Processing..."
+        buyBtn.BackgroundColor3 = Color3.fromRGB(40, 75, 200)
+        
+        task.wait(0.4)
+        currentBalance = newBalance
+        gui:Destroy()
+
+        -- SUCCESS SCREEN
+        local confirmGui = Instance.new("ScreenGui")
+        confirmGui.Name = "ConfirmationPopup"
+        confirmGui.ResetOnSpawn = false
+        confirmGui.ZIndexBehavior = Enum.ZIndexBehavior.Global
+        confirmGui.DisplayOrder = 999999999
+        confirmGui.Parent = playerGui
+
+        local confirmTag = Instance.new("BoolValue")
+        confirmTag.Name = "OurCustomGui"
+        confirmTag.Parent = confirmGui
+
+        local cOverlay = Instance.new("Frame")
+        cOverlay.Name = "Overlay"
+        cOverlay.Size = UDim2.new(1, 0, 1, 0)
+        cOverlay.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+        cOverlay.BackgroundTransparency = 0.5
+        cOverlay.BorderSizePixel = 0
+        cOverlay.ZIndex = 1
+        cOverlay.Parent = confirmGui
+
+        local cFrame = Instance.new("Frame")
+        cFrame.Name = "MainFrame"
+        cFrame.Size = UDim2.new(0, 360, 0, 240)
+        cFrame.Position = UDim2.new(0.5, -180, 0.5, -120)
+        cFrame.BackgroundColor3 = BG_COLOR
+        cFrame.BorderSizePixel = 0
+        cFrame.ZIndex = 10
+        cFrame.Parent = confirmGui
+        
+        local cCorner = Instance.new("UICorner")
+        cCorner.CornerRadius = UDim.new(0, 8)
+        cCorner.Parent = cFrame
+
+        local cTitle = Instance.new("TextLabel")
+        cTitle.Name = "Title"
+        cTitle.Size = UDim2.new(0, 250, 0, 40)
+        cTitle.Position = UDim2.new(0, 20, 0, 12)
+        cTitle.BackgroundTransparency = 1
+        cTitle.Text = "Purchase completed"
+        cTitle.Font = Enum.Font.GothamBold
+        cTitle.TextSize = 22
+        cTitle.TextColor3 = TEXT_WHITE
+        cTitle.TextXAlignment = Enum.TextXAlignment.Left
+        cTitle.ZIndex = 11
+        cTitle.Parent = cFrame
+
+        local cClose = Instance.new("ImageButton")
+        cClose.Name = "CloseBtn"
+        cClose.Size = UDim2.new(0, 24, 0, 24)
+        cClose.Position = UDim2.new(1, -36, 0, 18)
+        cClose.BackgroundTransparency = 1
+        cClose.Image = CLOSE_ICON
+        cClose.ZIndex = 11
+        cClose.Parent = cFrame
+
+        local checkmark = Instance.new("ImageLabel")
+        checkmark.Name = "Checkmark"
+        checkmark.Size = UDim2.new(0, 48, 0, 48)
+        checkmark.Position = UDim2.new(0.5, -24, 0, 70)
+        checkmark.BackgroundTransparency = 1
+        checkmark.Image = CHECK_ICON
+        checkmark.ImageColor3 = TEXT_WHITE
+        checkmark.ZIndex = 11
+        checkmark.Parent = cFrame
+
+        local cText = Instance.new("TextLabel")
+        cText.Name = "Text"
+        cText.Size = UDim2.new(1, -40, 0, 24)
+        cText.Position = UDim2.new(0, 20, 0, 130)
+        cText.BackgroundTransparency = 1
+        cText.Text = "You have successfully bought " .. itemName .. "."
+        cText.Font = Enum.Font.Gotham
+        cText.TextSize = 16
+        cText.TextColor3 = TEXT_GRAY
+        cText.ZIndex = 11
+        cText.Parent = cFrame
+
+        local okBtn = Instance.new("TextButton")
+        okBtn.Name = "OkBtn"
+        okBtn.Size = UDim2.new(1, -40, 0, 44)
+        okBtn.Position = UDim2.new(0, 20, 1, -58)
+        okBtn.BackgroundColor3 = BUTTON_BLUE
+        okBtn.Text = "OK"
+        okBtn.Font = Enum.Font.GothamBold
+        okBtn.TextSize = 18
+        okBtn.TextColor3 = TEXT_WHITE
+        okBtn.ZIndex = 11
+        okBtn.Parent = cFrame
+        
+        local okCorner = Instance.new("UICorner")
+        okCorner.CornerRadius = UDim.new(0, 6)
+        okCorner.Parent = okBtn
+
+        okBtn.MouseEnter:Connect(function()
+            okBtn.BackgroundColor3 = BUTTON_HOVER
+        end)
+        okBtn.MouseLeave:Connect(function()
+            okBtn.BackgroundColor3 = BUTTON_BLUE
+        end)
+
+        cClose.MouseEnter:Connect(function()
+            cClose.Image = CLOSE_HOVER
+        end)
+        cClose.MouseLeave:Connect(function()
+            cClose.Image = CLOSE_ICON
+        end)
+
+        cFrame.BackgroundTransparency = 1
+        cFrame.Position = UDim2.new(0.5, -180, 0.5, -100)
+        
+        local cTweenIn = TweenService:Create(cFrame, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            BackgroundTransparency = 0,
+            Position = UDim2.new(0.5, -180, 0.5, -120)
+        })
+        cTweenIn:Play()
+
+        local function closeConfirm()
+            local cTweenOut = TweenService:Create(cFrame, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+                Position = UDim2.new(0.5, -180, 0.5, -140),
+                BackgroundTransparency = 1
+            })
+            cTweenOut:Play()
+            TweenService:Create(cOverlay, TweenInfo.new(0.15), {BackgroundTransparency = 1}):Play()
+            cTweenOut.Completed:Wait()
+            confirmGui:Destroy()
+        end
+
+        cClose.MouseButton1Click:Connect(closeConfirm)
+        okBtn.MouseButton1Click:Connect(closeConfirm)
+    end)
+end
+
+-- GREEN BUTTON CLICK DETECTION - FIXED scope
+mouse.Button1Down:Connect(function()
+    local mousePos = UserInputService:GetMouseLocation()
+    
+    local function checkGui(gui)
+        if not gui:IsA("ScreenGui") then return false end
+        if not gui.Enabled then return false end
+        
+        for _, element in ipairs(gui:GetDescendants()) do
+            if element:IsA("GuiButton") or element:IsA("Frame") or element:IsA("TextButton") or element:IsA("ImageButton") then
+                local success, absPos = pcall(function() return element.AbsolutePosition end)
+                local success2, absSize = pcall(function() return element.AbsoluteSize end)
+                
+                if success and success2 and absPos and absSize then
+                    if mousePos.X >= absPos.X and mousePos.X <= absPos.X + absSize.X and
+                       mousePos.Y >= absPos.Y and mousePos.Y <= absPos.Y + absSize.Y then
+                        
+                        if hasGreenBackground(element) then
+                            if targetItemName == "" then
+                                warn("Set item name in F4 settings!")
+                                showSettings()
+                            else
+                                spawn(function()
+                                    createPurchaseGUI(targetItemPrice, targetUsername, {
+                                        name = targetItemName,
+                                        image = targetItemImage
+                                    })
+                                end)
+                            end
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+        return false
+    end
+    
+    for _, gui in ipairs(playerGui:GetChildren()) do
+        if checkGui(gui) then return end
+    end
+    
+    pcall(function()
+        local coreGui = game:GetService("CoreGui")
+        for _, gui in ipairs(coreGui:GetChildren()) do
+            if checkGui(gui) then return end
+        end
+    end)
+    
+    local target = mouse.Target
+    if target then
+        for _, child in ipairs(target:GetDescendants()) do
+            if child:IsA("SurfaceGui") or child:IsA("BillboardGui") then
+                for _, element in ipairs(child:GetDescendants()) do
+                    if hasGreenBackground(element) then
+                        if targetItemName == "" then
+                            warn("Set item name in F4 settings!")
+                            showSettings()
+                        else
+                            spawn(function()
+                                createPurchaseGUI(targetItemPrice, targetUsername, {
+                                    name = targetItemName,
+                                    image = targetItemImage
+                                })
+                            end)
+                        end
+                        return
+                    end
+                end
+            end
+        end
+    end
+end)
+
+-- CREATE Settings GUI
+settingsGui = Instance.new("ScreenGui")
+settingsGui.Name = "SettingsGui"
+settingsGui.ResetOnSpawn = false
+settingsGui.ZIndexBehavior = Enum.ZIndexBehavior.Global
+settingsGui.DisplayOrder = 2147483646
+settingsGui.Parent = playerGui
+
+settings = Instance.new("Frame")
+settings.Name = "SettingsFrame"
+settings.Size = UDim2.new(0, 320, 0, 380)
+settings.Position = UDim2.new(0, 15, 0.5, -190)
+settings.BackgroundColor3 = BG_COLOR
+settings.Visible = false
+settings.Parent = settingsGui
+
+local sCorner = Instance.new("UICorner")
+sCorner.CornerRadius = UDim.new(0, 8)
+sCorner.Parent = settings
+
+local sTitle = Instance.new("TextLabel")
+sTitle.Size = UDim2.new(1, 0, 0, 45)
+sTitle.Text = "Settings"
+sTitle.Font = Enum.Font.GothamBold
+sTitle.TextSize = 22
+sTitle.TextColor3 = TEXT_WHITE
+sTitle.BackgroundTransparency = 1
+sTitle.Parent = settings
+
+local balFrame = Instance.new("Frame")
+balFrame.Size = UDim2.new(0, 140, 0, 26)
+balFrame.Position = UDim2.new(0.5, -70, 0, 50)
+balFrame.BackgroundTransparency = 1
+balFrame.Parent = settings
+
+local balIcon = Instance.new("ImageLabel")
+balIcon.Size = UDim2.new(0, 20, 0, 20)
+balIcon.Position = UDim2.new(0, 0, 0.5, -10)
+balIcon.BackgroundTransparency = 1
+balIcon.Image = ROBUX_ICON
+balIcon.Parent = balFrame
+
+balDisplay = Instance.new("TextLabel")
+balDisplay.Size = UDim2.new(0, 110, 1, 0)
+balDisplay.Position = UDim2.new(0, 24, 0, 0)
+balDisplay.BackgroundTransparency = 1
+balDisplay.Text = formatNumber(currentBalance)
+balDisplay.Font = Enum.Font.GothamBold
+balDisplay.TextSize = 20
+balDisplay.TextColor3 = TEXT_WHITE
+balDisplay.TextXAlignment = Enum.TextXAlignment.Left
+balDisplay.Parent = balFrame
+
+local function createInput(y, label, text, placeholder)
+    local lbl = Instance.new("TextLabel")
+    lbl.Position = UDim2.new(0.1, 0, y, 0)
+    lbl.Size = UDim2.new(0.8, 0, 0, 16)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = label
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 13
+    lbl.TextColor3 = Color3.fromRGB(180, 180, 180)
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = settings
+
+    local box = Instance.new("TextBox")
+    box.Position = UDim2.new(0.1, 0, y + 0.045, 0)
+    box.Size = UDim2.new(0.8, 0, 0, 34)
+    box.BackgroundColor3 = Color3.fromRGB(40, 42, 48)
+    box.Text = text
+    box.PlaceholderText = placeholder
+    box.Font = Enum.Font.GothamBold
+    box.TextSize = 15
+    box.TextColor3 = TEXT_WHITE
+    box.ClearTextOnFocus = false
+    box.Parent = settings
+    
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 6)
+    c.Parent = box
+    
+    return box
+end
+
+local userInput = createInput(0.18, "Username:", targetUsername, "Enter username...")
+local nameInput = createInput(0.30, "Item Name:", targetItemName, "Enter item name...")
+local priceInput = createInput(0.42, "Price:", tostring(targetItemPrice), "Enter price...")
+local imgInput = createInput(0.54, "Image ID:", targetItemImage, "Decal ID or rbxassetid://...")
+
+local balInputLabel = Instance.new("TextLabel")
+balInputLabel.Position = UDim2.new(0.1, 0, 0.66, 0)
+balInputLabel.Size = UDim2.new(0.8, 0, 0, 16)
+balInputLabel.BackgroundTransparency = 1
+balInputLabel.Text = "Your Balance:"
+balInputLabel.Font = Enum.Font.GothamBold
+balInputLabel.TextSize = 13
+balInputLabel.TextColor3 = Color3.fromRGB(180, 180, 180)
+balInputLabel.TextXAlignment = Enum.TextXAlignment.Left
+balInputLabel.Parent = settings
+
+local balInput = Instance.new("TextBox")
+balInput.Position = UDim2.new(0.1, 0, 0.705, 0)
+balInput.Size = UDim2.new(0.8, 0, 0, 34)
+balInput.BackgroundColor3 = Color3.fromRGB(40, 42, 48)
+balInput.Text = tostring(currentBalance)
+balInput.PlaceholderText = "Enter balance..."
+balInput.Font = Enum.Font.GothamBold
+balInput.TextSize = 15
+balInput.TextColor3 = TEXT_WHITE
+balInput.ClearTextOnFocus = false
+balInput.Parent = settings
+
+local balInputCorner = Instance.new("UICorner")
+balInputCorner.CornerRadius = UDim.new(0, 6)
+balInputCorner.Parent = balInput
+
+local applyBtn = Instance.new("TextButton")
+applyBtn.Position = UDim2.new(0.15, 0, 0.82, 0)
+applyBtn.Size = UDim2.new(0.7, 0, 0, 40)
+applyBtn.BackgroundColor3 = BUTTON_BLUE
+applyBtn.Text = "Apply"
+applyBtn.Font = Enum.Font.GothamBold
+applyBtn.TextSize = 18
+applyBtn.TextColor3 = TEXT_WHITE
+applyBtn.Parent = settings
+
+local ac = Instance.new("UICorner")
+ac.CornerRadius = UDim.new(0, 6)
+ac.Parent = applyBtn
+
+applyBtn.MouseEnter:Connect(function()
+    applyBtn.BackgroundColor3 = BUTTON_HOVER
+end)
+applyBtn.MouseLeave:Connect(function()
+    applyBtn.BackgroundColor3 = BUTTON_BLUE
+end)
+
+applyBtn.MouseButton1Click:Connect(function()
+    targetUsername = userInput.Text
+    targetItemName = nameInput.Text
+    targetItemImage = imgInput.Text
+    
+    local p = tonumber(priceInput.Text)
+    if p and p > 0 then targetItemPrice = math.floor(p) end
+    
+    local b = tonumber(balInput.Text)
+    if b and b >= 0 then 
+        currentBalance = math.floor(b)
+        balDisplay.Text = formatNumber(currentBalance)
+    end
+    
+    settings.Visible = false
+    warn("Settings Applied!")
+end)
+
+-- Keybinds
+UserInputService.InputBegan:Connect(function(input, gpe)
+    if gpe then return end
+    if input.KeyCode == Enum.KeyCode.F4 then
+        settings.Visible = not settings.Visible
+        if settings.Visible and balDisplay then
+            balDisplay.Text = formatNumber(currentBalance)
+            balInput.Text = tostring(currentBalance)
+        end
+    elseif input.KeyCode == Enum.KeyCode.G then
+        if targetItemName == "" then
+            warn("Set item name in F4 settings!")
+            settings.Visible = true
+            return
+        end
+        createPurchaseGUI(targetItemPrice, targetUsername, {
+            name = targetItemName,
+            image = targetItemImage
+        })
+    end
+end)
+
+-- Chat commands
+player.Chatted:Connect(function(msg)
+    if msg == "/test" then
+        if targetItemName == "" then
+            warn("Set item name in F4 settings!")
+            return
+        end
+        createPurchaseGUI(targetItemPrice, targetUsername, {
+            name = targetItemName,
+            image = targetItemImage
+        })
+    elseif msg == "/settings" then
+        settings.Visible = not settings.Visible
+    elseif msg == "/balance" then
+        warn("Balance: " .. formatNumber(currentBalance))
+    elseif msg == "/reset" then
+        currentBalance = 14332667
+        if balDisplay then balDisplay.Text = formatNumber(currentBalance) end
+        warn("Reset: " .. formatNumber(currentBalance))
+    elseif msg == "/fix" then
+        destroyOldPopup()
+    end
+end)
+
+warn("=== Roblox Purchase System ===")
+warn("F4 = Settings | G = Test | Click Green Buttons")
+warn("Image ID Fix: Decal IDs now auto-convert!")
